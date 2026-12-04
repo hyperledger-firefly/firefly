@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"sync"
 
 	"github.com/hyperledger-firefly/common/pkg/fftypes"
 	"github.com/hyperledger-firefly/common/pkg/i18n"
@@ -82,6 +83,10 @@ type operationsManager struct {
 	txHelper  txcommon.Helper
 	updater   *operationUpdater
 	cache     cache.CInterface
+	// inflight counts the idempotent submissions of each operation that are currently running on this node,
+	// so a resubmit does not race the original submit to the connector
+	inflightLock sync.Mutex
+	inflight     map[fftypes.UUID]int
 }
 
 // SubmitBulkOperationUpdate implements Manager.
@@ -120,6 +125,7 @@ func NewOperationsManager(ctx context.Context, ns string, di database.Plugin, tx
 		database:  di,
 		txHelper:  txHelper,
 		handlers:  make(map[core.OpType]OperationHandler),
+		inflight:  make(map[fftypes.UUID]int),
 	}
 	om.updater = newOperationUpdater(ctx, om, di, txHelper)
 	om.cache = cache
@@ -170,8 +176,13 @@ func (om *operationsManager) ResubmitOperations(ctx context.Context, txID *fftyp
 			log.L(ctx).Debugf("Skipping re-submission of operation %s with un-flushed storage update in cache. Cached status=%s", nextInitializedOp.ID, cachedOp.Status)
 			continue
 		}
+		if !om.startSubmit(nextInitializedOp.ID, true) {
+			log.L(ctx).Infof("Skipping re-submission of operation %s for TX %s, as a submission is already in flight", nextInitializedOp.ID, txID)
+			continue
+		}
 		prepOp, _ := om.PrepareOperation(ctx, nextInitializedOp)
 		_, resubmitErr = om.runOperation(ctx, prepOp, true /* we only call ResubmitOperations in idempotent submit cases */)
+		om.endSubmit(nextInitializedOp.ID)
 		if IsConflictError(resubmitErr) {
 			// The connector already holds this operation, so an earlier request submitted it before its
 			// status update was flushed. This request has not resubmitted anything.
@@ -188,7 +199,35 @@ func (om *operationsManager) ResubmitOperations(ctx context.Context, txID *fftyp
 	return len(allOperations), resubmitted, resubmitErr
 }
 
+// startSubmit records that a submission of the operation is in flight on this node. With exclusive set,
+// it records nothing and returns false if another submission is already in flight.
+func (om *operationsManager) startSubmit(id *fftypes.UUID, exclusive bool) bool {
+	om.inflightLock.Lock()
+	defer om.inflightLock.Unlock()
+	if exclusive && om.inflight[*id] > 0 {
+		return false
+	}
+	om.inflight[*id]++
+	return true
+}
+
+func (om *operationsManager) endSubmit(id *fftypes.UUID) {
+	om.inflightLock.Lock()
+	defer om.inflightLock.Unlock()
+	if om.inflight[*id] <= 1 {
+		delete(om.inflight, *id)
+	} else {
+		om.inflight[*id]--
+	}
+}
+
 func (om *operationsManager) RunOperation(ctx context.Context, op *core.PreparedOperation, idempotentSubmit bool) (fftypes.JSONObject, error) {
+	if idempotentSubmit && op.ID != nil {
+		// Mark the submission as in flight, so a request that reuses the idempotency key while we are
+		// talking to the connector is told the transaction exists, rather than submitting it again
+		om.startSubmit(op.ID, false)
+		defer om.endSubmit(op.ID)
+	}
 	outputs, err := om.runOperation(ctx, op, idempotentSubmit)
 	if IsConflictError(err) {
 		// The connector already holds this submission, for example after a retried request, so it succeeded
@@ -246,6 +285,9 @@ func (om *operationsManager) runOperation(ctx context.Context, op *core.Prepared
 			newState = core.OpStatusSucceeded
 		}
 
+		// Update the cache now, so a resubmit can see the operation has left "Initialized" while
+		// the update is being flushed to storage by the workers
+		om.updateCachedInitializedOperation(op.ID, newState)
 		om.SubmitOperationUpdate(&core.OperationUpdateAsync{
 			OperationUpdate: core.OperationUpdate{
 				NamespacedOpID: op.NamespacedIDString(),
@@ -386,6 +428,17 @@ func (om *operationsManager) getCachedOperation(id *fftypes.UUID) *core.Operatio
 
 func (om *operationsManager) cacheOperation(op *core.Operation) {
 	om.cache.Set(op.ID.String(), op)
+}
+
+// updateCachedInitializedOperation moves a cached operation out of "Initialized". It never changes an
+// operation that has already progressed, as later updates can be applied before this one.
+func (om *operationsManager) updateCachedInitializedOperation(id *fftypes.UUID, status core.OpStatus) {
+	if id == nil {
+		return
+	}
+	if cached := om.getCachedOperation(id); cached != nil && cached.Status == core.OpStatusInitialized {
+		cached.Status = status
+	}
 }
 
 func (om *operationsManager) updateCachedOperation(id *fftypes.UUID, status core.OpStatus, errorMsg *string, output fftypes.JSONObject, retry *fftypes.UUID) {
