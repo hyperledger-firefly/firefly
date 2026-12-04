@@ -801,7 +801,7 @@ func TestRunOperationIdempotentMarksInFlight(t *testing.T) {
 	_, err := om.RunOperation(ctx, po, true)
 	assert.NoError(t, err)
 
-	assert.Equal(t, 1, handler.inflight)
+	assert.True(t, handler.inflight)
 	assert.Empty(t, om.inflight)
 	assert.Equal(t, core.OpStatusPending, om.getCachedOperation(op.ID).Status)
 	<-om.updater.workQueues[0]
@@ -811,11 +811,11 @@ type inFlightCheckHandler struct {
 	mockHandler
 	om       *operationsManager
 	id       *fftypes.UUID
-	inflight int
+	inflight bool
 }
 
 func (h *inFlightCheckHandler) RunOperation(ctx context.Context, op *core.PreparedOperation) (outputs fftypes.JSONObject, phase core.OpPhase, err error) {
-	h.inflight = h.om.inflight[*h.id]
+	_, h.inflight = h.om.inflight[*h.id]
 	return nil, core.OpPhasePending, nil
 }
 
@@ -835,21 +835,43 @@ func TestUpdateCachedInitializedOperation(t *testing.T) {
 	om.updateCachedInitializedOperation(nil, core.OpStatusPending)
 }
 
-func TestStartEndSubmit(t *testing.T) {
+func TestClaimReleaseSubmission(t *testing.T) {
 	om, cancel := newTestOperations(t)
 	defer cancel()
 
 	id := fftypes.NewUUID()
-	assert.True(t, om.startSubmit(id, false))
-	assert.True(t, om.startSubmit(id, false))
-	assert.False(t, om.startSubmit(id, true))
-	om.endSubmit(id)
-	assert.Equal(t, 1, om.inflight[*id])
-	om.endSubmit(id)
+	assert.True(t, om.claimSubmission(id))
+	assert.False(t, om.claimSubmission(id))
+	om.releaseSubmission(id)
 	assert.Empty(t, om.inflight)
-	assert.True(t, om.startSubmit(id, true))
-	om.endSubmit(id)
+	assert.True(t, om.claimSubmission(id))
+	om.releaseSubmission(id)
 	assert.Empty(t, om.inflight)
+}
+
+func TestRunOperationIdempotentKeepsResubmitClaim(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	defer cancel()
+
+	om.updater.workQueues = []chan *core.OperationUpdateAsync{
+		make(chan *core.OperationUpdateAsync, 1),
+	}
+
+	ctx := context.Background()
+	po := &core.PreparedOperation{
+		ID:        fftypes.NewUUID(),
+		Namespace: "ns1",
+		Type:      core.OpTypeBlockchainPinBatch,
+	}
+	om.RegisterHandler(ctx, &mockHandler{Phase: core.OpPhasePending}, []core.OpType{core.OpTypeBlockchainPinBatch})
+
+	// A resubmit holds the claim, so the original submit still runs but must not release it
+	assert.True(t, om.claimSubmission(po.ID))
+	_, err := om.RunOperation(ctx, po, true)
+	assert.NoError(t, err)
+	_, held := om.inflight[*po.ID]
+	assert.True(t, held)
+	<-om.updater.workQueues[0]
 }
 
 func TestResubmitIdempotentOperationSkipInFlight(t *testing.T) {
@@ -874,12 +896,13 @@ func TestResubmitIdempotentOperationSkipInFlight(t *testing.T) {
 	om.RegisterHandler(ctx, &mockHandler{RunErr: fmt.Errorf("pop")}, []core.OpType{core.OpTypeBlockchainPinBatch})
 	mdi.On("GetOperations", ctx, "ns1", filter).Return([]*core.Operation{op}, nil, nil)
 
-	om.startSubmit(op.ID, false)
+	om.claimSubmission(op.ID)
 	total, resubmitted, err := om.ResubmitOperations(ctx, id)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, total)
 	assert.Empty(t, resubmitted)
-	assert.Equal(t, 1, om.inflight[*op.ID])
+	_, held := om.inflight[*op.ID]
+	assert.True(t, held)
 
 	mdi.AssertExpectations(t)
 }
