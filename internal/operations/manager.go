@@ -55,9 +55,15 @@ type Manager interface {
 	WaitStop()
 }
 
-// ConflictError can be implemented by connectors to prevent an operation being overridden to failed
+// ConflictError can be implemented by connectors to report that they already hold a submission with
+// this operation ID. The operation is then treated as submitted, rather than failed.
 type ConflictError interface {
 	IsConflictError() bool
+}
+
+func IsConflictError(err error) bool {
+	conflictErr, ok := err.(ConflictError)
+	return ok && conflictErr.IsConflictError()
 }
 
 func ErrTernary(err error, ifErr, ifNoError core.OpPhase) core.OpPhase {
@@ -165,17 +171,35 @@ func (om *operationsManager) ResubmitOperations(ctx context.Context, txID *fftyp
 			continue
 		}
 		prepOp, _ := om.PrepareOperation(ctx, nextInitializedOp)
-		_, resubmitErr = om.RunOperation(ctx, prepOp, true /* we only call ResubmitOperations in idempotent submit cases */)
+		_, resubmitErr = om.runOperation(ctx, prepOp, true /* we only call ResubmitOperations in idempotent submit cases */)
+		if IsConflictError(resubmitErr) {
+			// The connector already holds this operation, so an earlier request submitted it before its
+			// status update was flushed. This request has not resubmitted anything.
+			log.L(ctx).Infof("Operation %s already submitted to connector for TX %s", nextInitializedOp.ID, txID)
+			resubmitErr = nil
+			continue
+		}
 		if resubmitErr != nil {
 			break
 		}
-		log.L(ctx).Infof("%d operation resubmitted as part of idempotent retry of TX %s", nextInitializedOp.ID, txID)
+		log.L(ctx).Infof("Operation %s resubmitted as part of idempotent retry of TX %s", nextInitializedOp.ID, txID)
 		resubmitted = append(resubmitted, nextInitializedOp)
 	}
 	return len(allOperations), resubmitted, resubmitErr
 }
 
 func (om *operationsManager) RunOperation(ctx context.Context, op *core.PreparedOperation, idempotentSubmit bool) (fftypes.JSONObject, error) {
+	outputs, err := om.runOperation(ctx, op, idempotentSubmit)
+	if IsConflictError(err) {
+		// The connector already holds this submission, for example after a retried request, so it succeeded
+		return outputs, nil
+	}
+	return outputs, err
+}
+
+// runOperation returns any conflict error from the handler, after recording the operation as submitted,
+// so ResubmitOperations can tell whether it was this call that submitted the operation
+func (om *operationsManager) runOperation(ctx context.Context, op *core.PreparedOperation, idempotentSubmit bool) (fftypes.JSONObject, error) {
 	handler, ok := om.handlers[op.Type]
 	if !ok {
 		return nil, i18n.NewError(ctx, coremsgs.MsgOperationNotSupported, op.Type)
@@ -183,18 +207,9 @@ func (om *operationsManager) RunOperation(ctx context.Context, op *core.Prepared
 	log.L(ctx).Infof("Executing %s operation %s via handler %s", op.Type, op.ID, handler.Name())
 	log.L(ctx).Tracef("Operation detail: %+v", op)
 	outputs, phase, err := handler.RunOperation(ctx, op)
-	if err != nil {
-		conflictErr, conflictTestOk := err.(ConflictError)
+	if err != nil && !IsConflictError(err) {
 		var failState core.OpStatus
 		switch {
-		case conflictTestOk && conflictErr.IsConflictError():
-			// We are now pending - we know the connector has the action we're attempting to submit
-			//
-			// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
-			// we have progressed to failed through an async event that gets ordered before this update.
-			// So this is safe
-			failState = core.OpStatusPending
-			log.L(ctx).Infof("Setting operation %s operation %s status to %s after conflict", op.Type, op.ID, failState)
 		case phase == core.OpPhaseInitializing && idempotentSubmit:
 			// We haven't submitted the operation yet - so we will reuse the operation if the user retires with the same idempotency key
 			failState = core.OpStatusInitialized
@@ -216,10 +231,17 @@ func (om *operationsManager) RunOperation(ctx context.Context, op *core.Prepared
 			},
 		})
 	} else {
-		// No error so move us from "Initialized" to "Pending"
+		// No error, or the connector already holds the submission, so move us from "Initialized" to "Pending".
+		//
+		// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
+		// we have progressed to failed through an async event that gets ordered before this update.
+		// So this is safe
+		if err != nil {
+			log.L(ctx).Infof("Operation %s %s already submitted to connector: %s", op.Type, op.ID, err)
+		}
 		newState := core.OpStatusPending
 
-		if phase == core.OpPhaseComplete {
+		if phase == core.OpPhaseComplete && err == nil {
 			// If the operation is actually completed synchronously skip "Pending" state and go to "Succeeded"
 			newState = core.OpStatusSucceeded
 		}

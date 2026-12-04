@@ -506,13 +506,15 @@ func AddReceiptToBatch(ctx context.Context, namespace string, plugin core.Named,
 }
 
 func WrapRESTError(ctx context.Context, errRes *BlockchainRESTError, res *resty.Response, err error, defMsgKey i18n.ErrorMessageKey) error {
+	// A conflict means the connector already holds the submission, unless it also rejected it
+	isConflict := res != nil && res.StatusCode() == http.StatusConflict && (errRes == nil || !errRes.SubmissionRejected)
 	if errRes != nil && errRes.Error != "" {
-		if res != nil && res.StatusCode() == http.StatusConflict {
+		if isConflict {
 			return &conflictError{err: i18n.WrapError(ctx, err, coremsgs.MsgBlockchainConnectorRESTErrConflict, errRes.Error)}
 		}
 		return i18n.WrapError(ctx, err, defMsgKey, errRes.Error)
 	}
-	if res != nil && res.StatusCode() == http.StatusConflict {
+	if isConflict {
 		return &conflictError{err: ffresty.WrapRestErr(ctx, res, err, coremsgs.MsgBlockchainConnectorRESTErrConflict)}
 	}
 	return ffresty.WrapRestErr(ctx, res, err, defMsgKey)

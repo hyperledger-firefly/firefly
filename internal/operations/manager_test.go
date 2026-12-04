@@ -281,8 +281,9 @@ func TestRunOperationFailConflict(t *testing.T) {
 	update := <-om.updater.workQueues[0]
 	assert.Equal(t, "ns1:"+op.ID.String(), update.NamespacedOpID)
 	assert.Equal(t, core.OpStatusPending, update.Status)
+	assert.Empty(t, update.ErrorMessage)
 
-	assert.EqualError(t, err, "pop")
+	assert.NoError(t, err)
 }
 
 func TestRunOperationFailRemainPending(t *testing.T) {
@@ -734,6 +735,41 @@ func TestResubmitIdempotentOperationExecError(t *testing.T) {
 	mdi.On("GetOperations", ctx, "ns1", filter).Return(operations, nil, nil)
 	_, _, err := om.ResubmitOperations(ctx, id)
 	assert.Error(t, err)
+
+	mdi.AssertExpectations(t)
+}
+
+func TestResubmitIdempotentOperationConflict(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	var id = fftypes.NewUUID()
+	defer cancel()
+
+	ctx := context.Background()
+	opID := fftypes.NewUUID()
+	operations := make([]*core.Operation, 0)
+	op := &core.Operation{
+		ID:     opID,
+		Plugin: "blockchain",
+		Type:   core.OpTypeBlockchainPinBatch,
+		Status: core.OpStatusInitialized,
+	}
+	po := &core.PreparedOperation{
+		ID:   op.ID,
+		Type: op.Type,
+	}
+	operations = append(operations, op)
+
+	mdi := om.database.(*databasemocks.Plugin)
+	fb := database.OperationQueryFactory.NewFilter(ctx)
+	filter := fb.And(
+		fb.Eq("tx", id),
+	)
+	om.RegisterHandler(ctx, &mockHandler{Prepared: po, RunErr: &mockConflictErr{err: fmt.Errorf("pop")}}, []core.OpType{core.OpTypeBlockchainPinBatch})
+	mdi.On("GetOperations", ctx, "ns1", filter).Return(operations, nil, nil)
+	total, resubmitted, err := om.ResubmitOperations(ctx, id)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, total)
+	assert.Empty(t, resubmitted)
 
 	mdi.AssertExpectations(t)
 }
