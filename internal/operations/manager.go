@@ -255,7 +255,26 @@ func (om *operationsManager) runOperation(ctx context.Context, op *core.Prepared
 	log.L(ctx).Infof("Executing %s operation %s via handler %s", op.Type, op.ID, handler.Name())
 	log.L(ctx).Tracef("Operation detail: %+v", op)
 	outputs, phase, err := handler.RunOperation(ctx, op)
-	if err != nil && !IsConflictError(err) {
+	switch {
+	case err == nil:
+		// No error so move us from "Initialized" to "Pending"
+		newState := core.OpStatusPending
+
+		if phase == core.OpPhaseComplete {
+			// If the operation is actually completed synchronously skip "Pending" state and go to "Succeeded"
+			newState = core.OpStatusSucceeded
+		}
+		om.submitAcceptedOperationUpdate(op, newState, outputs)
+	case IsConflictError(err):
+		// We are now pending - we know the connector has the action we're attempting to submit.
+		// This is not a failure, so no error is recorded on the operation.
+		//
+		// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
+		// we have progressed to failed through an async event that gets ordered before this update.
+		// So this is safe
+		log.L(ctx).Infof("Setting operation %s operation %s status to %s after conflict", op.Type, op.ID, core.OpStatusPending)
+		om.submitAcceptedOperationUpdate(op, core.OpStatusPending, outputs)
+	default:
 		var failState core.OpStatus
 		switch {
 		case phase == core.OpPhaseInitializing && idempotentSubmit:
@@ -278,37 +297,23 @@ func (om *operationsManager) runOperation(ctx context.Context, op *core.Prepared
 				Output:         outputs,
 			},
 		})
-	} else {
-		// No error, or the connector already holds the submission, so move us from "Initialized" to "Pending".
-		//
-		// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
-		// we have progressed to failed through an async event that gets ordered before this update.
-		// So this is safe
-		if err != nil {
-			log.L(ctx).Infof("Operation %s %s already submitted to connector: %s", op.Type, op.ID, err)
-		}
-		newState := core.OpStatusPending
-
-		// A conflict is never complete: OpPhaseComplete is the zero value, so a handler that returns a
-		// conflict without setting the phase must still leave the operation "Pending"
-		if phase == core.OpPhaseComplete && err == nil {
-			// If the operation is actually completed synchronously skip "Pending" state and go to "Succeeded"
-			newState = core.OpStatusSucceeded
-		}
-
-		// Update the cache now, so a resubmit can see the operation has left "Initialized" while
-		// the update is being flushed to storage by the workers
-		om.updateCachedInitializedOperation(op.ID, newState)
-		om.SubmitOperationUpdate(&core.OperationUpdateAsync{
-			OperationUpdate: core.OperationUpdate{
-				NamespacedOpID: op.NamespacedIDString(),
-				Plugin:         op.Plugin,
-				Status:         newState,
-				Output:         outputs,
-			},
-		})
 	}
 	return outputs, err
+}
+
+// submitAcceptedOperationUpdate records that the connector holds the operation. The cache is updated
+// straight away, so a resubmit can see the operation has left "Initialized" while the update is being
+// flushed to storage by the workers.
+func (om *operationsManager) submitAcceptedOperationUpdate(op *core.PreparedOperation, status core.OpStatus, outputs fftypes.JSONObject) {
+	om.updateCachedInitializedOperation(op.ID, status)
+	om.SubmitOperationUpdate(&core.OperationUpdateAsync{
+		OperationUpdate: core.OperationUpdate{
+			NamespacedOpID: op.NamespacedIDString(),
+			Plugin:         op.Plugin,
+			Status:         status,
+			Output:         outputs,
+		},
+	})
 }
 
 func (om *operationsManager) findLatestRetry(ctx context.Context, opID *fftypes.UUID) (op *core.Operation, err error) {
