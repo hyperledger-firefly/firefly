@@ -2863,6 +2863,25 @@ func TestDeployContractOK(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestDeployContract409Conflict(t *testing.T) {
+	e, cancel := newTestEthereum()
+	defer cancel()
+	httpmock.ActivateNonDefault(e.client.GetClient())
+	defer httpmock.DeactivateAndReset()
+	signingKey := ethHexFormatB32(fftypes.NewRandB32())
+	definitionBytes, err := json.Marshal([]interface{}{})
+	assert.NoError(t, err)
+	contractBytes, err := json.Marshal("0x123456")
+	assert.NoError(t, err)
+	httpmock.RegisterResponder("POST", `http://localhost:12345/`,
+		httpmock.NewJsonResponderOrPanic(409, fftypes.JSONAnyPtr(`{"error":"FF21065: ID 'an-id' is not unique"}`)))
+	submissionRejected, err := e.DeployContract(context.Background(), "an-id", signingKey, fftypes.JSONAnyPtrBytes(definitionBytes), fftypes.JSONAnyPtrBytes(contractBytes), []interface{}{}, map[string]interface{}{})
+	assert.Regexp(t, "FF10458.*FF21065", err)
+	conflictErr, ok := err.(interface{ IsConflictError() bool })
+	assert.True(t, ok && conflictErr.IsConflictError())
+	assert.False(t, submissionRejected)
+}
+
 func TestDeployContractFFEC100130(t *testing.T) {
 	e, cancel := newTestEthereum()
 	defer cancel()
@@ -3264,8 +3283,11 @@ func TestInvokeContract409ConflictNotRejectedOnRetry(t *testing.T) {
 	parsedMethod, err := e.ParseInterface(context.Background(), method, testErrors)
 	assert.NoError(t, err)
 	submissionRejected, err := e.InvokeContract(context.Background(), "an-id", signingKey, fftypes.JSONAnyPtrBytes(locationBytes), parsedMethod, params, options, nil)
-	assert.NoError(t, err)
+	assert.Regexp(t, "FF10458.*FF21065", err)
+	conflictErr, ok := err.(interface{ IsConflictError() bool })
+	assert.True(t, ok && conflictErr.IsConflictError())
 	assert.False(t, submissionRejected)
+	assert.Equal(t, 2, numCalls) // the 409 is not retried
 }
 
 func TestInvokeContractPrepareFail(t *testing.T) {

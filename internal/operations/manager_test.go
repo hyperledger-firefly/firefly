@@ -281,8 +281,9 @@ func TestRunOperationFailConflict(t *testing.T) {
 	update := <-om.updater.workQueues[0]
 	assert.Equal(t, "ns1:"+op.ID.String(), update.NamespacedOpID)
 	assert.Equal(t, core.OpStatusPending, update.Status)
+	assert.Empty(t, update.ErrorMessage)
 
-	assert.EqualError(t, err, "pop")
+	assert.NoError(t, err)
 }
 
 func TestRunOperationFailRemainPending(t *testing.T) {
@@ -734,6 +735,174 @@ func TestResubmitIdempotentOperationExecError(t *testing.T) {
 	mdi.On("GetOperations", ctx, "ns1", filter).Return(operations, nil, nil)
 	_, _, err := om.ResubmitOperations(ctx, id)
 	assert.Error(t, err)
+
+	mdi.AssertExpectations(t)
+}
+
+func TestResubmitIdempotentOperationConflict(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	var id = fftypes.NewUUID()
+	defer cancel()
+
+	ctx := context.Background()
+	opID := fftypes.NewUUID()
+	operations := make([]*core.Operation, 0)
+	op := &core.Operation{
+		ID:     opID,
+		Plugin: "blockchain",
+		Type:   core.OpTypeBlockchainPinBatch,
+		Status: core.OpStatusInitialized,
+	}
+	po := &core.PreparedOperation{
+		ID:   op.ID,
+		Type: op.Type,
+	}
+	operations = append(operations, op)
+
+	mdi := om.database.(*databasemocks.Plugin)
+	fb := database.OperationQueryFactory.NewFilter(ctx)
+	filter := fb.And(
+		fb.Eq("tx", id),
+	)
+	om.RegisterHandler(ctx, &mockHandler{Prepared: po, RunErr: &mockConflictErr{err: fmt.Errorf("pop")}}, []core.OpType{core.OpTypeBlockchainPinBatch})
+	mdi.On("GetOperations", ctx, "ns1", filter).Return(operations, nil, nil)
+	total, resubmitted, err := om.ResubmitOperations(ctx, id)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, total)
+	assert.Empty(t, resubmitted)
+
+	mdi.AssertExpectations(t)
+}
+
+func TestRunOperationIdempotentMarksInFlight(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	defer cancel()
+
+	om.updater.workQueues = []chan *core.OperationUpdateAsync{
+		make(chan *core.OperationUpdateAsync, 1),
+	}
+
+	ctx := context.Background()
+	op := &core.Operation{
+		ID:        fftypes.NewUUID(),
+		Namespace: "ns1",
+		Type:      core.OpTypeBlockchainPinBatch,
+		Status:    core.OpStatusInitialized,
+	}
+	om.cacheOperation(op)
+	po := &core.PreparedOperation{
+		ID:        op.ID,
+		Namespace: "ns1",
+		Type:      op.Type,
+	}
+
+	handler := &inFlightCheckHandler{om: om, id: op.ID}
+	om.RegisterHandler(ctx, handler, []core.OpType{core.OpTypeBlockchainPinBatch})
+	_, err := om.RunOperation(ctx, po, true)
+	assert.NoError(t, err)
+
+	assert.True(t, handler.inflight)
+	assert.Empty(t, om.inflight)
+	assert.Equal(t, core.OpStatusPending, om.getCachedOperation(op.ID).Status)
+	<-om.updater.workQueues[0]
+}
+
+type inFlightCheckHandler struct {
+	mockHandler
+	om       *operationsManager
+	id       *fftypes.UUID
+	inflight bool
+}
+
+func (h *inFlightCheckHandler) RunOperation(ctx context.Context, op *core.PreparedOperation) (outputs fftypes.JSONObject, phase core.OpPhase, err error) {
+	_, h.inflight = h.om.inflight[*h.id]
+	return nil, core.OpPhasePending, nil
+}
+
+func TestUpdateCachedInitializedOperation(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	defer cancel()
+
+	succeeded := &core.Operation{ID: fftypes.NewUUID(), Status: core.OpStatusSucceeded}
+	om.cacheOperation(succeeded)
+	om.updateCachedInitializedOperation(succeeded.ID, core.OpStatusPending)
+	assert.Equal(t, core.OpStatusSucceeded, om.getCachedOperation(succeeded.ID).Status)
+
+	notCached := fftypes.NewUUID()
+	om.updateCachedInitializedOperation(notCached, core.OpStatusPending)
+	assert.Nil(t, om.getCachedOperation(notCached))
+
+	om.updateCachedInitializedOperation(nil, core.OpStatusPending)
+}
+
+func TestClaimReleaseSubmission(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	defer cancel()
+
+	id := fftypes.NewUUID()
+	assert.True(t, om.claimSubmission(id))
+	assert.False(t, om.claimSubmission(id))
+	om.releaseSubmission(id)
+	assert.Empty(t, om.inflight)
+	assert.True(t, om.claimSubmission(id))
+	om.releaseSubmission(id)
+	assert.Empty(t, om.inflight)
+}
+
+func TestRunOperationIdempotentClaimHeldElsewhere(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	defer cancel()
+
+	om.updater.workQueues = []chan *core.OperationUpdateAsync{
+		make(chan *core.OperationUpdateAsync, 1),
+	}
+
+	ctx := context.Background()
+	po := &core.PreparedOperation{
+		ID:        fftypes.NewUUID(),
+		Namespace: "ns1",
+		Type:      core.OpTypeBlockchainPinBatch,
+	}
+	om.RegisterHandler(ctx, &mockHandler{Phase: core.OpPhasePending}, []core.OpType{core.OpTypeBlockchainPinBatch})
+
+	// A resubmit holds the claim, so the original submit returns without running or releasing it
+	assert.True(t, om.claimSubmission(po.ID))
+	_, err := om.RunOperation(ctx, po, true)
+	assert.Regexp(t, "FF10489", err)
+	_, held := om.inflight[*po.ID]
+	assert.True(t, held)
+	assert.Empty(t, om.updater.workQueues[0])
+}
+
+func TestResubmitIdempotentOperationSkipInFlight(t *testing.T) {
+	om, cancel := newTestOperations(t)
+	var id = fftypes.NewUUID()
+	defer cancel()
+
+	ctx := context.Background()
+	op := &core.Operation{
+		ID:     fftypes.NewUUID(),
+		Plugin: "blockchain",
+		Type:   core.OpTypeBlockchainPinBatch,
+		Status: core.OpStatusInitialized,
+	}
+
+	mdi := om.database.(*databasemocks.Plugin)
+	fb := database.OperationQueryFactory.NewFilter(ctx)
+	filter := fb.And(
+		fb.Eq("tx", id),
+	)
+	// The handler would fail if it was called
+	om.RegisterHandler(ctx, &mockHandler{RunErr: fmt.Errorf("pop")}, []core.OpType{core.OpTypeBlockchainPinBatch})
+	mdi.On("GetOperations", ctx, "ns1", filter).Return([]*core.Operation{op}, nil, nil)
+
+	om.claimSubmission(op.ID)
+	total, resubmitted, err := om.ResubmitOperations(ctx, id)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, total)
+	assert.Empty(t, resubmitted)
+	_, held := om.inflight[*op.ID]
+	assert.True(t, held)
 
 	mdi.AssertExpectations(t)
 }
