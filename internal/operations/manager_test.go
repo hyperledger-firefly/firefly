@@ -849,7 +849,7 @@ func TestClaimReleaseSubmission(t *testing.T) {
 	assert.Empty(t, om.inflight)
 }
 
-func TestRunOperationIdempotentKeepsResubmitClaim(t *testing.T) {
+func TestRunOperationIdempotentClaimHeldElsewhere(t *testing.T) {
 	om, cancel := newTestOperations(t)
 	defer cancel()
 
@@ -865,13 +865,13 @@ func TestRunOperationIdempotentKeepsResubmitClaim(t *testing.T) {
 	}
 	om.RegisterHandler(ctx, &mockHandler{Phase: core.OpPhasePending}, []core.OpType{core.OpTypeBlockchainPinBatch})
 
-	// A resubmit holds the claim, so the original submit still runs but must not release it
+	// A resubmit holds the claim, so the original submit returns without running or releasing it
 	assert.True(t, om.claimSubmission(po.ID))
 	_, err := om.RunOperation(ctx, po, true)
-	assert.NoError(t, err)
+	assert.Regexp(t, "FF10489", err)
 	_, held := om.inflight[*po.ID]
 	assert.True(t, held)
-	<-om.updater.workQueues[0]
+	assert.Empty(t, om.updater.workQueues[0])
 }
 
 func TestResubmitIdempotentOperationSkipInFlight(t *testing.T) {

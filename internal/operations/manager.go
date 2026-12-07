@@ -231,11 +231,13 @@ func (om *operationsManager) RunOperation(ctx context.Context, op *core.Prepared
 	if idempotentSubmit && op.ID != nil {
 		// Mark the submission as in flight, so a request that reuses the idempotency key while we are
 		// talking to the connector is told the transaction exists, rather than submitting it again.
-		// If a resubmit already holds the claim we still submit, and the connector's conflict response
-		// tells us the operation is already submitted.
-		if om.claimSubmission(op.ID) {
-			defer om.releaseSubmission(op.ID)
+		// If another request already holds the claim, that request owns the submission and reports its
+		// outcome, both to its own caller and on the operation, so we do not submit or update the operation.
+		if !om.claimSubmission(op.ID) {
+			log.L(ctx).Infof("Operation %s %s is already being submitted by another request", op.Type, op.ID)
+			return nil, i18n.NewError(ctx, coremsgs.MsgOperationSubmissionInFlight, op.ID)
 		}
+		defer om.releaseSubmission(op.ID)
 	}
 	outputs, err := om.runOperation(ctx, op, idempotentSubmit)
 	if IsConflictError(err) {
