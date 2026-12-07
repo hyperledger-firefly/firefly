@@ -27,6 +27,7 @@ import (
 	"github.com/hyperledger-firefly/firefly/internal/batch"
 	"github.com/hyperledger-firefly/firefly/internal/coremsgs"
 	"github.com/hyperledger-firefly/firefly/internal/data"
+	"github.com/hyperledger-firefly/firefly/internal/operations"
 	"github.com/hyperledger-firefly/firefly/internal/txcommon"
 	"github.com/hyperledger-firefly/firefly/pkg/blockchain"
 	"github.com/hyperledger-firefly/firefly/pkg/core"
@@ -146,7 +147,7 @@ func (cm *contractManager) RunOperation(ctx context.Context, op *core.PreparedOp
 }
 
 func submissionPhase(ctx context.Context, submissionRejected bool, err error) core.OpPhase {
-	if err == nil {
+	if err == nil || operations.IsConflictError(err) {
 		return core.OpPhasePending
 	}
 	log.L(ctx).Errorf("Transaction submission failed [submissionRejected=%t]: %s", submissionRejected, err)
