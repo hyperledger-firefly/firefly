@@ -19,7 +19,7 @@
       
       
       <link rel="icon" href="../../assets/favicon.ico">
-      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.7.7">
+      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.2">
     
     
       
@@ -27,10 +27,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -4804,7 +4804,7 @@
 <p>Edit the file to look like this, replacing the path to your <code>test_users</code> file:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Add custom config overrides here</span>
 <a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="c1"># See https://docs.docker.com/compose/extends</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;2.1&quot;</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="s">"2.1"</span>
 <a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="nt">services</span><span class="p">:</span>
 <a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span><span class="nt">firefly_core_0</span><span class="p">:</span>
 <a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
@@ -4821,11 +4821,11 @@
 <h3 id="test-basic-auth">Test basic auth<a class="headerlink" href="#test-basic-auth" title="Permanent link">&para;</a></h3>
 <p>After FireFly starts back up, you should be able to test that auth is working correctly by making an unauthenticated request to the API:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>curl http://localhost:5000/api/v1/status
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>{&quot;error&quot;:&quot;FF00169: Unauthorized&quot;}
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>{"error":"FF00169: Unauthorized"}
 </code></pre></div>
 <p>However, if we add the username and password that we created above, the request should still work:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>curl -u &quot;firefly:firefly&quot; http://localhost:5000/api/v1/status
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>{&quot;namespace&quot;:{&quot;name&quot;:&quot;default&quot;,&quot;networkName&quot;:&quot;default&quot;,&quot;description&quot;:&quot;Default predefined namespace&quot;,&quot;created&quot;:&quot;2022-10-18T16:35:57.603205507Z&quot;},&quot;node&quot;:{&quot;name&quot;:&quot;node_0&quot;,&quot;registered&quot;:false},&quot;org&quot;:{&quot;name&quot;:&quot;org_0&quot;,&quot;registered&quot;:false},&quot;plugins&quot;:{&quot;blockchain&quot;:[{&quot;name&quot;:&quot;blockchain0&quot;,&quot;pluginType&quot;:&quot;ethereum&quot;}],&quot;database&quot;:[{&quot;name&quot;:&quot;database0&quot;,&quot;pluginType&quot;:&quot;sqlite3&quot;}],&quot;dataExchange&quot;:[{&quot;name&quot;:&quot;dataexchange0&quot;,&quot;pluginType&quot;:&quot;ffdx&quot;}],&quot;events&quot;:[{&quot;pluginType&quot;:&quot;websockets&quot;},{&quot;pluginType&quot;:&quot;webhooks&quot;},{&quot;pluginType&quot;:&quot;system&quot;}],&quot;identity&quot;:[],&quot;sharedStorage&quot;:[{&quot;name&quot;:&quot;sharedstorage0&quot;,&quot;pluginType&quot;:&quot;ipfs&quot;}],&quot;tokens&quot;:[{&quot;name&quot;:&quot;erc20_erc721&quot;,&quot;pluginType&quot;:&quot;fftokens&quot;}]},&quot;multiparty&quot;:{&quot;enabled&quot;:true,&quot;contract&quot;:{&quot;active&quot;:{&quot;index&quot;:0,&quot;location&quot;:{&quot;address&quot;:&quot;0xa750e2647e24828f4fec2e6e6d61fc08ccca5efa&quot;},&quot;info&quot;:{&quot;subscription&quot;:&quot;sb-d0642f14-f89a-41bb-6fd4-ae74b9501b6c&quot;,&quot;version&quot;:2}}}}}
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>curl -u "firefly:firefly" http://localhost:5000/api/v1/status
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>{"namespace":{"name":"default","networkName":"default","description":"Default predefined namespace","created":"2022-10-18T16:35:57.603205507Z"},"node":{"name":"node_0","registered":false},"org":{"name":"org_0","registered":false},"plugins":{"blockchain":[{"name":"blockchain0","pluginType":"ethereum"}],"database":[{"name":"database0","pluginType":"sqlite3"}],"dataExchange":[{"name":"dataexchange0","pluginType":"ffdx"}],"events":[{"pluginType":"websockets"},{"pluginType":"webhooks"},{"pluginType":"system"}],"identity":[],"sharedStorage":[{"name":"sharedstorage0","pluginType":"ipfs"}],"tokens":[{"name":"erc20_erc721","pluginType":"fftokens"}]},"multiparty":{"enabled":true,"contract":{"active":{"index":0,"location":{"address":"0xa750e2647e24828f4fec2e6e6d61fc08ccca5efa"},"info":{"subscription":"sb-d0642f14-f89a-41bb-6fd4-ae74b9501b6c","version":2}}}}}
 </code></pre></div>
 <h2 id="enable-auth-at-the-http-listener-level">Enable auth at the HTTP listener level<a class="headerlink" href="#enable-auth-at-the-http-listener-level" title="Permanent link">&para;</a></h2>
 <p>You may also want to enable auth at the HTTP listener level, for instance on the SPI (Service Provider Interface) to limit administrative actions. To enable auth at the HTTP listener level we will need to edit the FireFly core config file. You can find the config file for the first node in your stack at the following path:</p>
@@ -4853,11 +4853,11 @@
 <h3 id="test-basic-auth_1">Test basic auth<a class="headerlink" href="#test-basic-auth_1" title="Permanent link">&para;</a></h3>
 <p>After FireFly starts back up, you should be able to query the SPI and the request should be unauthorized.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>curl http://127.0.0.1:5101/spi/v1/namespaces
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>{&quot;error&quot;:&quot;FF00169: Unauthorized&quot;}
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>{"error":"FF00169: Unauthorized"}
 </code></pre></div>
 <p>Adding the username and password that we set earlier, should make the request succeed.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>curl -u &quot;firefly:firefly&quot; http://127.0.0.1:5101/spi/v1/namespaces
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>[{&quot;name&quot;:&quot;default&quot;,&quot;networkName&quot;:&quot;default&quot;,&quot;description&quot;:&quot;Default predefined namespace&quot;,&quot;created&quot;:&quot;2022-10-18T16:35:57.603205507Z&quot;}]
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>curl -u "firefly:firefly" http://127.0.0.1:5101/spi/v1/namespaces
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>[{"name":"default","networkName":"default","description":"Default predefined namespace","created":"2022-10-18T16:35:57.603205507Z"}]
 </code></pre></div>
 
 
@@ -4959,10 +4959,10 @@
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.copy", "navigation.footer", "navigation.instant", "navigation.top", "navigation.tracking", "navigation.path", "navigation.indexes"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.copy", "navigation.footer", "navigation.instant", "navigation.top", "navigation.tracking", "navigation.path", "navigation.indexes"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>
