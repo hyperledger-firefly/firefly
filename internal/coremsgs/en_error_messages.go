@@ -327,4 +327,5 @@ var (
 	MsgWebhooksDeliveryFailedStatus            = ffe("FF10486", "Webhook delivery failed with status %d", 502)
 	MsgWebhooksInvalidConfirmationMode         = ffe("FF10487", "Webhook subscription option 'confirmationMode' value '%s' is invalid. Must be one of: %s", 400)
 	MsgWebhooksFastackConfirmationModeConflict = ffe("FF10488", "Webhook subscription option 'fastack' cannot be combined with 'confirmationMode' of '%s'. The deprecated 'fastack' option is equivalent to 'confirmationMode' of 'fastack'", 400)
+	MsgOperationSubmissionInFlight             = ffe("FF10489", "Operation '%s' is already being submitted by another request", 409)
 )
