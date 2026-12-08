@@ -89,7 +89,7 @@ type operationsManager struct {
 	inflight     map[fftypes.UUID]struct{}
 }
 
-// SubmitBulkOperationUpdate implements Manager.
+// SubmitBulkOperationUpdates implements Manager.
 func (om *operationsManager) SubmitBulkOperationUpdates(ctx context.Context, updates []*core.OperationUpdate) error {
 	for _, update := range updates {
 		errString := ""
