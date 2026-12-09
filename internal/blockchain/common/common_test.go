@@ -497,6 +497,21 @@ func TestErrorWrappingConflictErrorInBody(t *testing.T) {
 	assert.True(t, conflictInterface.IsConflictError())
 }
 
+func TestErrorWrappingConflictSubmissionRejected(t *testing.T) {
+	ctx := context.Background()
+	res := &resty.Response{
+		RawResponse: &http.Response{StatusCode: 409},
+	}
+	err := WrapRESTError(ctx, &BlockchainRESTError{Error: "snap", SubmissionRejected: true}, res, fmt.Errorf("pop"), coremsgs.MsgEthConnectorRESTErr)
+	assert.Regexp(t, "FF10111.*snap", err)
+	_, conforms := err.(operations.ConflictError)
+	assert.False(t, conforms)
+
+	err = WrapRESTError(ctx, &BlockchainRESTError{SubmissionRejected: true}, res, fmt.Errorf("pop"), coremsgs.MsgEthConnectorRESTErr)
+	_, conforms = err.(operations.ConflictError)
+	assert.False(t, conforms)
+}
+
 func TestErrorWrappingError(t *testing.T) {
 	ctx := context.Background()
 	err := WrapRESTError(ctx, nil, nil, fmt.Errorf("pop"), coremsgs.MsgEthConnectorRESTErr)

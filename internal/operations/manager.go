@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"sync"
 
 	"github.com/hyperledger-firefly/common/pkg/fftypes"
 	"github.com/hyperledger-firefly/common/pkg/i18n"
@@ -55,9 +56,15 @@ type Manager interface {
 	WaitStop()
 }
 
-// ConflictError can be implemented by connectors to prevent an operation being overridden to failed
+// ConflictError can be implemented by connectors to report that they already hold a submission with
+// this operation ID. The operation is then treated as submitted, rather than failed.
 type ConflictError interface {
 	IsConflictError() bool
+}
+
+func IsConflictError(err error) bool {
+	conflictErr, ok := err.(ConflictError)
+	return ok && conflictErr.IsConflictError()
 }
 
 func ErrTernary(err error, ifErr, ifNoError core.OpPhase) core.OpPhase {
@@ -76,6 +83,10 @@ type operationsManager struct {
 	txHelper  txcommon.Helper
 	updater   *operationUpdater
 	cache     cache.CInterface
+	// inflight holds the operations with an idempotent submission currently running on this node,
+	// so a resubmit does not race the original submit to the connector
+	inflightLock sync.Mutex
+	inflight     map[fftypes.UUID]struct{}
 }
 
 // SubmitBulkOperationUpdate implements Manager.
@@ -114,6 +125,7 @@ func NewOperationsManager(ctx context.Context, ns string, di database.Plugin, tx
 		database:  di,
 		txHelper:  txHelper,
 		handlers:  make(map[core.OpType]OperationHandler),
+		inflight:  make(map[fftypes.UUID]struct{}),
 	}
 	om.updater = newOperationUpdater(ctx, om, di, txHelper)
 	om.cache = cache
@@ -164,18 +176,80 @@ func (om *operationsManager) ResubmitOperations(ctx context.Context, txID *fftyp
 			log.L(ctx).Debugf("Skipping re-submission of operation %s with un-flushed storage update in cache. Cached status=%s", nextInitializedOp.ID, cachedOp.Status)
 			continue
 		}
-		prepOp, _ := om.PrepareOperation(ctx, nextInitializedOp)
-		_, resubmitErr = om.RunOperation(ctx, prepOp, true /* we only call ResubmitOperations in idempotent submit cases */)
+		var didResubmit bool
+		didResubmit, resubmitErr = om.resubmitOperation(ctx, txID, nextInitializedOp)
 		if resubmitErr != nil {
 			break
 		}
-		log.L(ctx).Infof("%d operation resubmitted as part of idempotent retry of TX %s", nextInitializedOp.ID, txID)
-		resubmitted = append(resubmitted, nextInitializedOp)
+		if didResubmit {
+			log.L(ctx).Infof("Operation %s resubmitted as part of idempotent retry of TX %s", nextInitializedOp.ID, txID)
+			resubmitted = append(resubmitted, nextInitializedOp)
+		}
 	}
 	return len(allOperations), resubmitted, resubmitErr
 }
 
+// resubmitOperation submits an initialized operation again, unless another submission of it is in flight on
+// this node, or the connector already holds it. It returns true only if this call submitted the operation.
+func (om *operationsManager) resubmitOperation(ctx context.Context, txID *fftypes.UUID, op *core.Operation) (bool, error) {
+	if !om.claimSubmission(op.ID) {
+		log.L(ctx).Infof("Skipping re-submission of operation %s for TX %s, as a submission is already in flight", op.ID, txID)
+		return false, nil
+	}
+	defer om.releaseSubmission(op.ID)
+	prepOp, _ := om.PrepareOperation(ctx, op)
+	_, err := om.runOperation(ctx, prepOp, true /* we only call ResubmitOperations in idempotent submit cases */)
+	if IsConflictError(err) {
+		// The connector already holds this operation, so an earlier request submitted it before its
+		// status update was flushed. This request has not resubmitted anything.
+		log.L(ctx).Infof("Operation %s already submitted to connector for TX %s", op.ID, txID)
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// claimSubmission records that a submission of the operation is in flight on this node. It returns false,
+// and records nothing, if another submission already holds the claim. Only a caller that got true may
+// release the claim, so a submission never clears a claim held by another.
+func (om *operationsManager) claimSubmission(id *fftypes.UUID) bool {
+	om.inflightLock.Lock()
+	defer om.inflightLock.Unlock()
+	if _, held := om.inflight[*id]; held {
+		return false
+	}
+	om.inflight[*id] = struct{}{}
+	return true
+}
+
+func (om *operationsManager) releaseSubmission(id *fftypes.UUID) {
+	om.inflightLock.Lock()
+	defer om.inflightLock.Unlock()
+	delete(om.inflight, *id)
+}
+
 func (om *operationsManager) RunOperation(ctx context.Context, op *core.PreparedOperation, idempotentSubmit bool) (fftypes.JSONObject, error) {
+	if idempotentSubmit && op.ID != nil {
+		// Mark the submission as in flight, so a request that reuses the idempotency key while we are
+		// talking to the connector is told the transaction exists, rather than submitting it again.
+		// If another request already holds the claim, that request owns the submission and reports its
+		// outcome, both to its own caller and on the operation, so we do not submit or update the operation.
+		if !om.claimSubmission(op.ID) {
+			log.L(ctx).Infof("Operation %s %s is already being submitted by another request", op.Type, op.ID)
+			return nil, i18n.NewError(ctx, coremsgs.MsgOperationSubmissionInFlight, op.ID)
+		}
+		defer om.releaseSubmission(op.ID)
+	}
+	outputs, err := om.runOperation(ctx, op, idempotentSubmit)
+	if IsConflictError(err) {
+		// The connector already holds this submission, for example after a retried request, so it succeeded
+		return outputs, nil
+	}
+	return outputs, err
+}
+
+// runOperation returns any conflict error from the handler, after recording the operation as submitted,
+// so ResubmitOperations can tell whether it was this call that submitted the operation
+func (om *operationsManager) runOperation(ctx context.Context, op *core.PreparedOperation, idempotentSubmit bool) (fftypes.JSONObject, error) {
 	handler, ok := om.handlers[op.Type]
 	if !ok {
 		return nil, i18n.NewError(ctx, coremsgs.MsgOperationNotSupported, op.Type)
@@ -183,18 +257,28 @@ func (om *operationsManager) RunOperation(ctx context.Context, op *core.Prepared
 	log.L(ctx).Infof("Executing %s operation %s via handler %s", op.Type, op.ID, handler.Name())
 	log.L(ctx).Tracef("Operation detail: %+v", op)
 	outputs, phase, err := handler.RunOperation(ctx, op)
-	if err != nil {
-		conflictErr, conflictTestOk := err.(ConflictError)
+	switch {
+	case err == nil:
+		// No error so move us from "Initialized" to "Pending"
+		newState := core.OpStatusPending
+
+		if phase == core.OpPhaseComplete {
+			// If the operation is actually completed synchronously skip "Pending" state and go to "Succeeded"
+			newState = core.OpStatusSucceeded
+		}
+		om.submitAcceptedOperationUpdate(op, newState, outputs)
+	case IsConflictError(err):
+		// We are now pending - we know the connector has the action we're attempting to submit.
+		// This is not a failure, so no error is recorded on the operation.
+		//
+		// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
+		// we have progressed to failed through an async event that gets ordered before this update.
+		// So this is safe
+		log.L(ctx).Infof("Setting operation %s operation %s status to %s after conflict", op.Type, op.ID, core.OpStatusPending)
+		om.submitAcceptedOperationUpdate(op, core.OpStatusPending, outputs)
+	default:
 		var failState core.OpStatus
 		switch {
-		case conflictTestOk && conflictErr.IsConflictError():
-			// We are now pending - we know the connector has the action we're attempting to submit
-			//
-			// The async processing in SubmitOperationUpdate does not allow us to go back to pending, if
-			// we have progressed to failed through an async event that gets ordered before this update.
-			// So this is safe
-			failState = core.OpStatusPending
-			log.L(ctx).Infof("Setting operation %s operation %s status to %s after conflict", op.Type, op.ID, failState)
 		case phase == core.OpPhaseInitializing && idempotentSubmit:
 			// We haven't submitted the operation yet - so we will reuse the operation if the user retires with the same idempotency key
 			failState = core.OpStatusInitialized
@@ -215,25 +299,23 @@ func (om *operationsManager) RunOperation(ctx context.Context, op *core.Prepared
 				Output:         outputs,
 			},
 		})
-	} else {
-		// No error so move us from "Initialized" to "Pending"
-		newState := core.OpStatusPending
-
-		if phase == core.OpPhaseComplete {
-			// If the operation is actually completed synchronously skip "Pending" state and go to "Succeeded"
-			newState = core.OpStatusSucceeded
-		}
-
-		om.SubmitOperationUpdate(&core.OperationUpdateAsync{
-			OperationUpdate: core.OperationUpdate{
-				NamespacedOpID: op.NamespacedIDString(),
-				Plugin:         op.Plugin,
-				Status:         newState,
-				Output:         outputs,
-			},
-		})
 	}
 	return outputs, err
+}
+
+// submitAcceptedOperationUpdate records that the connector holds the operation. The cache is updated
+// straight away, so a resubmit can see the operation has left "Initialized" while the update is being
+// flushed to storage by the workers.
+func (om *operationsManager) submitAcceptedOperationUpdate(op *core.PreparedOperation, status core.OpStatus, outputs fftypes.JSONObject) {
+	om.updateCachedInitializedOperation(op.ID, status)
+	om.SubmitOperationUpdate(&core.OperationUpdateAsync{
+		OperationUpdate: core.OperationUpdate{
+			NamespacedOpID: op.NamespacedIDString(),
+			Plugin:         op.Plugin,
+			Status:         status,
+			Output:         outputs,
+		},
+	})
 }
 
 func (om *operationsManager) findLatestRetry(ctx context.Context, opID *fftypes.UUID) (op *core.Operation, err error) {
@@ -364,6 +446,17 @@ func (om *operationsManager) getCachedOperation(id *fftypes.UUID) *core.Operatio
 
 func (om *operationsManager) cacheOperation(op *core.Operation) {
 	om.cache.Set(op.ID.String(), op)
+}
+
+// updateCachedInitializedOperation moves a cached operation out of "Initialized". It never changes an
+// operation that has already progressed, as later updates can be applied before this one.
+func (om *operationsManager) updateCachedInitializedOperation(id *fftypes.UUID, status core.OpStatus) {
+	if id == nil {
+		return
+	}
+	if cached := om.getCachedOperation(id); cached != nil && cached.Status == core.OpStatusInitialized {
+		cached.Status = status
+	}
 }
 
 func (om *operationsManager) updateCachedOperation(id *fftypes.UUID, status core.OpStatus, errorMsg *string, output fftypes.JSONObject, retry *fftypes.UUID) {

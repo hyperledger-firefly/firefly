@@ -886,3 +886,13 @@ func TestOperationUpdateInvokeFail(t *testing.T) {
 
 	mdi.AssertExpectations(t)
 }
+
+type testConflictErr struct{}
+
+func (e *testConflictErr) Error() string { return "conflict" }
+
+func (e *testConflictErr) IsConflictError() bool { return true }
+
+func TestSubmissionPhaseConflict(t *testing.T) {
+	assert.Equal(t, core.OpPhasePending, submissionPhase(context.Background(), false, &testConflictErr{}))
+}
